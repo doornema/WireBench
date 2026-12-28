@@ -1,0 +1,6 @@
+{
+  "deviceId": "sensor-01",
+  "temperature": 23.5,
+  "humidity": 48.2,
+  "timestamp": "2026-12-27T12:00:00Z"
+}

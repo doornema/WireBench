@@ -1,0 +1,45 @@
+name: Feature request
+description: Suggest an improvement or protocol capability.
+title: "[Feature]: "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem to solve
+      description: What workflow is difficult or currently unsupported?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - REST / HTTP
+        - gRPC
+        - GraphQL
+        - SOAP / WSDL
+        - MQTT
+        - WebSocket
+        - SSE
+        - TCP / UDP
+        - Security / Authentication
+        - Workspace / UX
+        - Import / Export
+        - Testing / Load testing
+        - Other
+    validations:
+      required: false

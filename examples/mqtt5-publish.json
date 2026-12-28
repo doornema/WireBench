@@ -1,0 +1,12 @@
+{
+  "topic": "devices/device-01/telemetry",
+  "payload": {
+    "temperature": 23.5,
+    "humidity": 48
+  },
+  "qos": 1,
+  "retain": false,
+  "contentType": "application/json",
+  "payloadFormatIndicator": true,
+  "messageExpirySecs": 300
+}

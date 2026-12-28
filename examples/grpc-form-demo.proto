@@ -1,0 +1,46 @@
+syntax = "proto3";
+
+package wirebench.demo;
+
+enum Priority {
+  PRIORITY_UNSPECIFIED = 0;
+  PRIORITY_NORMAL = 1;
+  PRIORITY_HIGH = 2;
+}
+
+message Address {
+  string street = 1;
+  string city = 2;
+  string postal_code = 3;
+}
+
+message OrderLine {
+  string sku = 1;
+  int32 quantity = 2;
+  double unit_price = 3;
+}
+
+message CreateOrderRequest {
+  string customer_id = 1;
+  optional string reference = 2;
+  bool expedited = 3;
+  Priority priority = 4;
+  Address shipping_address = 5;
+  repeated OrderLine items = 6;
+  map<string, string> labels = 7;
+
+  oneof contact {
+    string contact_email = 8;
+    string contact_phone = 9;
+  }
+}
+
+message CreateOrderResponse {
+  string order_id = 1;
+  string status = 2;
+}
+
+service OrderService {
+  rpc CreateOrder(CreateOrderRequest) returns (CreateOrderResponse);
+  rpc CreateOrderStream(stream CreateOrderRequest) returns (CreateOrderResponse);
+}

@@ -1,0 +1,8 @@
+subscription OnMessage {
+  onMessage {
+    id
+    type
+    payload
+    createdAt
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "Wirebench Demo API", "version": "1.0.0" },
+  "servers": [{ "url": "https://jsonplaceholder.typicode.com" }],
+  "paths": {
+    "/posts": {
+      "get": {
+        "summary": "List posts",
+        "operationId": "listPosts",
+        "parameters": [{ "name": "userId", "in": "query", "schema": { "type": "integer", "example": 1 } }],
+        "responses": { "200": { "description": "Posts" } }
+      },
+      "post": {
+        "summary": "Create post",
+        "operationId": "createPost",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "example": { "title": "Hello", "body": "Created from Wirebench", "userId": 1 } } }
+        },
+        "responses": { "201": { "description": "Created" } }
+      }
+    }
+  }
+}
