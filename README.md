@@ -1,10 +1,24 @@
-# Wirebench Desktop 1.1.0
+# Wirebench Desktop 1.1.4
 
 A cross-platform multi-protocol engineering workbench built with **Tauri 2 + Rust + React + TypeScript**.
 
 **Brand:** Wirebench  
 **Tagline:** One Workbench. Every Protocol.  
 **Product category:** Protocol Engineering Workbench
+
+## 1.1.4 smoother tab reordering
+
+Tab movement uses retargetable Web Animations rather than repeatedly restarting a short CSS transition. Pointer movement is coalesced to one reorder per display frame, the final drop target is flushed on release, and in-flight animations are cancelled safely when reduced motion is enabled. The 340ms easing is designed to feel closer to browser tab movement without stacking competing transitions.
+
+## 1.1.3 Proto persistence and interface refinement
+
+- Imported `.proto` files are compiled into portable descriptor bundles, including transitive imported definitions. Saved gRPC methods remain available after the original file or import directory is removed.
+- gRPC method schemas and per-method request bodies restore immediately when a saved workspace starts.
+- Native backup stores Proto descriptor bundles once and restores them into requests and open tabs.
+- Tab reordering uses FLIP layout animation for smooth movement, with reduced-motion support.
+- Settings scrolling is constrained to its own panel and uses scale-aware responsive controls and a consistent scrollbar.
+- REST Auth has been redesigned with consistent credential cards, labelled inputs, token visibility control and light/RTL styling.
+- Added a Rust regression test for imported Proto descriptor bundle round-tripping; GitHub CI now runs `cargo test`.
 
 ## 1.1.0 diagnostics, environments and workspace UX
 
@@ -584,7 +598,8 @@ Install dependencies and generate/update the Bun lockfile:
 bun install
 ```
 
-Commit the generated `bun.lock` to the repository. The lockfile is intentionally not ignored. Run `cargo check --manifest-path .\\src-tauri\\Cargo.toml` once to generate `src-tauri/Cargo.lock`, then commit that lockfile too. Both lockfiles should be committed for reproducible public releases.
+Commit the generated `bun.lock` to the repository. The lockfile is intentionally not ignored. Run `cargo check --manifest-path .\\src-tauri\\Cargo.toml
+cargo test --manifest-path .\\src-tauri\\Cargo.toml` once to generate `src-tauri/Cargo.lock`, then commit that lockfile too. Both lockfiles should be committed for reproducible public releases.
 
 ### Local development
 
@@ -615,6 +630,7 @@ From the extracted project root:
 ```powershell
 bun install
 cargo check --manifest-path .\\src-tauri\\Cargo.toml
+cargo test --manifest-path .\\src-tauri\\Cargo.toml
 git init
 git branch -M main
 git add .
@@ -655,3 +671,18 @@ The repository includes the MIT License. Confirm that you own or have permission
 ### Current release validation
 
 The source archive is prepared for GitHub publication, but a successful native Windows build must still be confirmed by CI or on a Windows machine. Do not publish a release tag until the CI workflow is green and the produced installers have been smoke-tested.
+
+
+## 1.1.2 connection test compiler fix
+
+- Fixed Rust ownership error in DNS lookup by passing an owned hostname to Tokio's resolver.
+- Removed unused imports and renamed the unused HEAD fallback error binding.
+
+## HTTP request body modes
+
+REST requests support **None**, **Raw**, **x-www-form-urlencoded** and **multipart/form-data**. Multipart supports text fields, file uploads, repeated field names, editable filenames, automatic or manual MIME types and streamed file reads. Postman `formdata` and `urlencoded` collections are imported and exported; OpenAPI multipart/urlencoded schemas are also imported and exported. See [`docs/HTTP_BODY_MODES.md`](docs/HTTP_BODY_MODES.md) for details and limitations.
+
+
+## gRPC Proto portability (1.1.3)
+
+When a `.proto` file is imported, Wirebench stores both its source and a compiled, portable `FileDescriptorSet` containing imported definitions. gRPC calls use the embedded descriptor set, so the original Proto file and import directory are not required after import. Native backups include a `protoBundles` manifest and restore it into the requests and open tabs on import.

@@ -65,3 +65,18 @@ The native request engine still validates and decodes the JSON against the compi
 ## Compatibility with older saved requests
 
 Saved requests from earlier Wirebench releases may contain Proto source and cached service metadata without field schemas. When an older imported Proto request is opened, Wirebench automatically re-runs local Proto inspection and refreshes the schema. No source file is uploaded.
+
+
+## Portable Proto storage
+
+After a `.proto` file is compiled, Wirebench stores a Base64-encoded protobuf `FileDescriptorSet` alongside the source and reflected service/method metadata. The descriptor set contains the imported definitions used during compilation, not only the root file.
+
+Consequences:
+
+- The original `.proto` file can be moved or deleted after import.
+- The additional import directory is not needed for later invocations of that saved request.
+- Service and method lists are restored when the workspace is reopened.
+- Each request keeps independent per-method request bodies.
+- Wirebench Native backup stores each compiled descriptor once in a `protoBundles` manifest (rather than duplicating it in every request) and restores the bundle into saved requests and open tabs.
+
+Older workspaces created before descriptor bundles existed are migrated by recompiling the stored Proto source when the source and import directory are still available. If an old workspace references an already-deleted external import file and has no saved descriptor bundle, that missing dependency cannot be reconstructed automatically.

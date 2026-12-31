@@ -14,10 +14,30 @@ function flattenPostman(items: any[], out: ApiRequest[]) {
     const r = item.request;
     const rawUrl = typeof r.url === "string" ? r.url : (r.url?.raw ?? "");
     const body = r.body?.raw ?? "";
+    let protocolConfig: Record<string, unknown> | undefined;
+    if (r.body?.mode === "formdata" && Array.isArray(r.body.formdata)) {
+      protocolConfig = { http: { bodyMode: "multipart", formFields: r.body.formdata.map((field: any) => ({
+        id: id(), name: String(field.key ?? ""), enabled: field.disabled !== true,
+        kind: field.type === "file" ? "file" : "text",
+        value: String(field.value ?? ""),
+        ...(field.type === "file" ? {
+          filePath: Array.isArray(field.src) ? field.src[0] : field.src,
+          fileName: Array.isArray(field.src) ? String(field.src[0] ?? "").split(/[\\/]/).pop() : String(field.src ?? "").split(/[\\/]/).pop(),
+          contentType: field.contentType ?? ""
+        } : {})
+      })) } };
+    } else if (r.body?.mode === "urlencoded" && Array.isArray(r.body.urlencoded)) {
+      protocolConfig = { http: { bodyMode: "urlencoded", formFields: r.body.urlencoded.map((field: any) => ({
+        id: id(), name: String(field.key ?? ""), enabled: field.disabled !== true,
+        kind: "text", value: String(field.value ?? "")
+      })) } };
+    } else if (r.body?.mode === "raw") {
+      protocolConfig = { http: { bodyMode: "raw", formFields: [] } };
+    }
     out.push({
       id: id(), name: item.name ?? "Imported request", protocol: "REST",
       method: String(r.method ?? "GET").toUpperCase(), url: rawUrl,
-      headers: headers(r.header ?? []), body: String(body), createdAt: Date.now()
+      headers: headers(r.header ?? []), body: String(body), protocolConfig, createdAt: Date.now()
     });
   }
 }
@@ -78,20 +98,46 @@ function importOpenApi(data: any): ApiRequest[] {
         key: String(p.name), value: String(p.example ?? p.default ?? `{{${p.name}}}`), enabled: true
       }));
       let body = "";
-      const jsonContent = operation.requestBody?.content?.["application/json"];
+      let protocolConfig: Record<string, unknown> | undefined;
+      const content = operation.requestBody?.content ?? {};
+      const jsonContent = content["application/json"];
+      const multipartContent = content["multipart/form-data"];
+      const urlencodedContent = content["application/x-www-form-urlencoded"];
       if (jsonContent) {
         const example = jsonContent.example ?? Object.values<any>(jsonContent.examples ?? {})[0]?.value;
         body = JSON.stringify(example ?? sampleFromSchema(jsonContent.schema), null, 2);
         requestHeaders.push({ key: "Content-Type", value: "application/json", enabled: true });
+        protocolConfig = { http: { bodyMode: "raw", formFields: [] } };
+      } else if (multipartContent || urlencodedContent) {
+        const isMultipart = !!multipartContent;
+        const formSchema = (multipartContent ?? urlencodedContent).schema ?? {};
+        const properties = formSchema.properties ?? {};
+        const formFields: any[] = [];
+        for (const [fieldName, schema] of Object.entries<any>(properties)) {
+          const isFile = isMultipart && (schema.format === "binary" || schema.contentEncoding === "binary");
+          const isRepeated = schema.type === "array";
+          const itemSchema = isRepeated ? schema.items ?? {} : schema;
+          const itemIsFile = isMultipart && (itemSchema.format === "binary" || itemSchema.contentEncoding === "binary");
+          const count = isRepeated ? 1 : 1;
+          for (let index = 0; index < count; index++) {
+            formFields.push({
+              id: id(), name: fieldName, enabled: true,
+              kind: isFile || itemIsFile ? "file" : "text",
+              value: isFile || itemIsFile ? "" : String(sampleFromSchema(itemSchema) ?? "")
+            });
+          }
+        }
+        protocolConfig = { http: { bodyMode: isMultipart ? "multipart" : "urlencoded", formFields } };
       } else if (operation.parameters?.some((p: any) => p.in === "body")) {
         const bodyParam = operation.parameters.find((p: any) => p.in === "body");
         body = JSON.stringify(sampleFromSchema(bodyParam.schema), null, 2);
         requestHeaders.push({ key: "Content-Type", value: "application/json", enabled: true });
+        protocolConfig = { http: { bodyMode: "raw", formFields: [] } };
       }
       out.push({
         id: id(), name: operation.summary ?? operation.operationId ?? `${method.toUpperCase()} ${path}`,
         protocol: "REST", method: method.toUpperCase(), url, headers: requestHeaders,
-        body, createdAt: Date.now()
+        body, protocolConfig, createdAt: Date.now()
       });
     }
   }
@@ -127,15 +173,36 @@ export function exportPostman(requests: ApiRequest[]) {
       name: "Wirebench Export",
       schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
     },
-    item: requests.map(r => ({
-      name: r.name,
-      request: {
-        method: r.method,
-        header: r.headers.filter(h => h.enabled).map(h => ({ key: h.key, value: h.value })),
-        url: { raw: r.url },
-        body: r.body ? { mode: "raw", raw: r.body } : undefined
+    item: requests.map(r => {
+      const http = (r.protocolConfig as any)?.http ?? {};
+      const fields = Array.isArray(http.formFields) ? http.formFields : [];
+      let body: any;
+      if (http.bodyMode === "multipart") {
+        body = { mode: "formdata", formdata: fields.map((field: any) => ({
+          key: field.name ?? "",
+          type: field.kind === "file" ? "file" : "text",
+          ...(field.kind === "file" ? { src: field.filePath ?? "", contentType: field.contentType ?? "" } : { value: field.value ?? "" }),
+          disabled: field.enabled === false
+        })) };
+      } else if (http.bodyMode === "urlencoded") {
+        body = { mode: "urlencoded", urlencoded: fields.filter((field: any) => field.kind === "text").map((field: any) => ({
+          key: field.name ?? "", value: field.value ?? "", disabled: field.enabled === false
+        })) };
+      } else if (http.bodyMode === "none") {
+        body = undefined;
+      } else if (r.body) {
+        body = { mode: "raw", raw: r.body };
       }
-    }))
+      return {
+        name: r.name,
+        request: {
+          method: r.method,
+          header: r.headers.filter(h => h.enabled).map(h => ({ key: h.key, value: h.value })),
+          url: { raw: r.url },
+          body
+        }
+      };
+    })
   };
 }
 
@@ -182,7 +249,37 @@ export function exportOpenApi(requests: ApiRequest[], title = "Wirebench Export"
         responses: { "200": { description: "Successful response" } }
       };
       const contentType = request.headers.find(h => h.enabled && h.key.toLowerCase() === "content-type")?.value || "application/json";
-      if (request.body && !["GET", "HEAD"].includes(request.method.toUpperCase())) {
+      const http = (request.protocolConfig as any)?.http ?? {};
+      const formFields = Array.isArray(http.formFields) ? http.formFields.filter((field: any) => field.enabled !== false && String(field.name ?? "").trim()) : [];
+      if (http.bodyMode === "multipart" || http.bodyMode === "urlencoded") {
+        const properties: Record<string, any> = {};
+        const example: Record<string, any> = {};
+        for (const field of formFields) {
+          const isFile = http.bodyMode === "multipart" && field.kind === "file";
+          const property = isFile
+            ? { type: "string", format: "binary" }
+            : { type: "string", example: field.value ?? "" };
+          if (properties[field.name]) {
+            if (properties[field.name].type !== "array") properties[field.name] = { type: "array", items: properties[field.name] };
+            if (isFile) properties[field.name].items = { type: "string", format: "binary" };
+            const current = example[field.name];
+            if (Array.isArray(current)) current.push(isFile ? (field.fileName || "file") : (field.value ?? ""));
+            else example[field.name] = [current, isFile ? (field.fileName || "file") : (field.value ?? "")];
+          } else {
+            properties[field.name] = property;
+            example[field.name] = isFile ? (field.fileName || "file") : (field.value ?? "");
+          }
+        }
+        operation.requestBody = {
+          required: true,
+          content: {
+            [http.bodyMode === "multipart" ? "multipart/form-data" : "application/x-www-form-urlencoded"]: {
+              schema: { type: "object", properties },
+              example
+            }
+          }
+        };
+      } else if (http.bodyMode !== "none" && request.body && !["GET", "HEAD"].includes(request.method.toUpperCase())) {
         let example: any = request.body;
         try { example = JSON.parse(request.body); } catch {}
         operation.requestBody = {

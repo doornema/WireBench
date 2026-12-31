@@ -4,12 +4,12 @@ This matrix describes the current implementation scope. Protocol standards inclu
 
 | Protocol | Current coverage | Known limitations |
 |---|---|---|
-| HTTP / REST | Common HTTP methods, headers, body, timeout, response details, TLS and mTLS | Advanced cookie jar and full browser-like cache controls are not included |
+| HTTP / REST | Common HTTP methods, raw, URL-encoded and multipart bodies, streamed file uploads, repeated fields, per-file MIME/filename, timeout, response details, TLS and mTLS | Advanced cookie jar and full browser-like cache controls are not included |
 | GraphQL HTTP | Query and mutation over HTTP | Advanced schema explorer and introspection UI are not included |
 | GraphQL subscriptions | `graphql-transport-ws` handshake, subscribe, next, complete and ping/pong | Not every vendor-specific subscription protocol is supported |
 | SOAP | SOAP 1.1/1.2 raw XML over HTTP | Complex WSDL/XSD payloads may need manual editing |
 | WSDL | WSDL 1.1 operation and endpoint template import | Full XSD type-driven body generation is not included |
-| gRPC | Imported `.proto`, schema-driven request forms, nested/repeated/map/enum/oneof fields, required-field validation, dynamic descriptors, unary and streaming with Proto descriptors | Server Reflection mode has its own server/library limitations; verify streaming coverage against the target service |
+| gRPC | Imported `.proto` with embedded portable FileDescriptorSet (including imports), schema-driven forms, per-method bodies, Native backup/restore, nested/repeated/map/enum/oneof fields, required-field validation, unary and streaming | Server Reflection mode has its own server/library limitations; verify streaming coverage against the target service |
 | gRPC Reflection | Service discovery and dynamic invocation | Server must expose reflection; custom mTLS identity is not exposed in reflection mode |
 | MQTT 3.1.1 | Connect, publish, subscribe, QoS 0/1/2, retain, TCP/TLS/WS/WSS | Broker-specific extensions are not guaranteed |
 | MQTT 5 | Main publish/subscribe flow and selected publish properties | Full CONNECT/WILL/user-property/shared-subscription property editor is not included |

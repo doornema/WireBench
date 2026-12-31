@@ -1,0 +1,83 @@
+{
+  "info": {
+    "name": "Wirebench Multipart Demo",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Upload document",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "https://api.example.com/v1/documents"
+        },
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{accessToken}}"
+          }
+        ],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "title",
+              "type": "text",
+              "value": "Quarterly report"
+            },
+            {
+              "key": "tags",
+              "type": "text",
+              "value": "finance"
+            },
+            {
+              "key": "tags",
+              "type": "text",
+              "value": "internal"
+            },
+            {
+              "key": "document",
+              "type": "file",
+              "src": "C:/uploads/report.pdf",
+              "contentType": "application/pdf"
+            },
+            {
+              "key": "thumbnail",
+              "type": "file",
+              "src": "C:/uploads/preview.png",
+              "contentType": "image/png",
+              "disabled": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Search form",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "https://api.example.com/v1/search"
+        },
+        "header": [],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "q",
+              "value": "wirebench multipart"
+            },
+            {
+              "key": "page",
+              "value": "1"
+            },
+            {
+              "key": "includeArchived",
+              "value": "false"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

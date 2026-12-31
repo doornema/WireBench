@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
+import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import {
   Activity, ArrowDownToLine, Braces, ChevronDown, CircleHelp, Clock3, Code2,
   Command, FileCode2, Folder, FolderOpen, Globe2, History, Import, Layers3,
   MoreHorizontal, Plus, Radio, Rocket, Save, Search, Settings2, ShieldCheck,
   SquareTerminal, Trash2, Upload, Zap, Play, X, Check, Copy, FolderPlus, Pencil, GripVertical,
-  Wifi
+  Wifi, Eye, EyeOff
 } from "lucide-react";
 import type { ApiRequest, Header, HttpResult, ProtoField, ProtoInfo, ProtoService, Protocol, ConnectionTestResult } from "./types";
 import { exportPostman, exportHoppscotch, exportOpenApi, importCollection } from "./importers";
@@ -19,6 +19,16 @@ type Accent = "lime" | "blue" | "violet" | "orange";
 type ProtocolEvent = { sessionId: string; protocol: string; kind: string; data: any; timestamp: number };
 type HistoryItem = { id: string; name: string; protocol: Protocol; method: string; url: string; status?: number; elapsedMs?: number; at: number; request: ApiRequest };
 type EnvironmentProfile = { id: string; name: string; json: string };
+type HttpFormField = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  kind: "text" | "file";
+  value: string;
+  filePath?: string;
+  fileName?: string;
+  contentType?: string;
+};
 type WorkspaceFolder = { id: string; name: string };
 type WorkspaceMeta = { id: string; name: string };
 type WorkspaceSnapshot = { requests: ApiRequest[]; folders: WorkspaceFolder[]; tabs: ApiRequest[]; activeTabId: string };
@@ -98,6 +108,13 @@ const translations: Record<Language, Record<string,string>> = {
     "Add stream message":"افزودن پیام به جریان","Unset":"بدون مقدار",
     "Select enum":"انتخاب مقدار","Base64 encoded bytes":"بایت‌های کدگذاری‌شده Base64",
     "Open JSON editor":"باز کردن ویرایشگر JSON",
+     "Body type":"نوع بدنه","None":"بدون بدنه","Form URL Encoded":"فرم URL Encoded",
+    "Multipart Form":"فرم چندبخشی","Add field":"افزودن فیلد","Field name":"نام فیلد",
+      "Field value":"مقدار فیلد","File":"فایل","Choose file":"انتخاب فایل","File name":"نام فایل",
+    "No file selected":"فایلی انتخاب نشده","Remove field":"حذف فیلد",
+    "Form fields are sent as application/x-www-form-urlencoded.":"فیلدها با فرمت application/x-www-form-urlencoded ارسال می‌شوند.",
+    "Multipart fields support text values, files, repeated field names and per-file content types.":"فرم چندبخشی از متن، فایل، نام‌های تکراری و Content-Type مستقل برای هر فایل پشتیبانی می‌کند.",
+    "Raw request body":"بدنه خام درخواست","The body is disabled for this request.":"بدنه برای این درخواست غیرفعال است.",
     "Input field schema is unavailable":"ساختار فیلدهای ورودی در دسترس نیست"
   }
 };
@@ -157,7 +174,7 @@ function App() {
     try { return JSON.parse(localStorage.getItem("protopilot.history.v1") || "[]"); } catch { return []; }
   });
   const [protocol, setProtocol] = useState<Protocol>(active.protocol);
-  const [tab, setTab] = useState("Headers");
+  const [tab, setTab] = useState(active.protocol === "gRPC" ? "Body" : "Headers");
   const [responseTab, setResponseTab] = useState("Pretty");
   const [result, setResult] = useState<HttpResult | null>(null);
   const [showTimingTrace, setShowTimingTrace] = useState(false);
@@ -179,16 +196,22 @@ function App() {
   const resolvedTheme = theme === "system" ? systemTheme : theme;
   const [zoom, setZoom] = useState<number>(Number.isFinite(preferences.zoom) ? Math.min(125, Math.max(80, preferences.zoom)) : 100);
   const t = (key: string) => tFor(lang, key);
-  const [protoSource, setProtoSource] = useState("");
-  const [protoName, setProtoName] = useState("");
-  const [protoInfo, setProtoInfo] = useState<ProtoInfo | null>(null);
-  const [selectedService, setSelectedService] = useState("");
-  const [selectedMethod, setSelectedMethod] = useState("");
-  const [includeDir, setIncludeDir] = useState("");
-  const [grpcTls, setGrpcTls] = useState(preferences.grpcTls === true);
+  const [protoSource, setProtoSource] = useState(() => (active.protocolConfig as any)?.grpc?.protoSource ?? "");
+  const [protoName, setProtoName] = useState(() => (active.protocolConfig as any)?.grpc?.protoName ?? "");
+  const [protoInfo, setProtoInfo] = useState<ProtoInfo | null>(() => {
+    const grpc = (active.protocolConfig as any)?.grpc ?? {};
+    const savedInfo = grpc.protoInfo ?? null;
+    return savedInfo && !savedInfo.descriptorSetBase64 && grpc.descriptorSetBase64
+      ? { ...savedInfo, descriptorSetBase64: grpc.descriptorSetBase64 }
+      : savedInfo;
+  });
+  const [selectedService, setSelectedService] = useState(() => (active.protocolConfig as any)?.grpc?.selectedService ?? "");
+  const [selectedMethod, setSelectedMethod] = useState(() => (active.protocolConfig as any)?.grpc?.selectedMethod ?? "");
+  const [includeDir, setIncludeDir] = useState(() => (active.protocolConfig as any)?.grpc?.includeDir ?? "");
+  const [grpcTls, setGrpcTls] = useState(() => (active.protocolConfig as any)?.grpc?.grpcTls ?? preferences.grpcTls === true);
   const [grpcBodyMode, setGrpcBodyMode] = useState<"form" | "json">("form");
   const [grpcFieldDrafts, setGrpcFieldDrafts] = useState<Record<string,string>>({});
-  const [reflectionMode, setReflectionMode] = useState(false);
+  const [reflectionMode, setReflectionMode] = useState(() => (active.protocolConfig as any)?.grpc?.reflectionMode === true);
   const [grpcRootCaPem, setGrpcRootCaPem] = useState("");
   const [clientCertPem, setClientCertPem] = useState("");
   const [clientKeyPem, setClientKeyPem] = useState("");
@@ -248,6 +271,7 @@ function App() {
   const [sseLastEventId, setSseLastEventId] = useState("");
   const [authType, setAuthType] = useState(preferences.authType ?? "none");
   const [authToken, setAuthToken] = useState("");
+  const [showAuthToken, setShowAuthToken] = useState(false);
   const [authUsername, setAuthUsername] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [apiKeyName, setApiKeyName] = useState(preferences.apiKeyName ?? "X-API-Key");
@@ -283,6 +307,27 @@ function App() {
     started: boolean; lastTargetId: string | null; lastPosition: "before" | "after" | null;
   } | null>(null);
   const suppressTabClickRef = useRef(false);
+  const tabElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const tabRefCallbacksRef = useRef<Map<string, (element: HTMLDivElement | null) => void>>(new Map());
+  const getTabElementRef = (id: string) => {
+    const existing = tabRefCallbacksRef.current.get(id);
+    if (existing) return existing;
+    const callback = (element: HTMLDivElement | null) => {
+      if (element) tabElementsRef.current.set(id, element);
+      else {
+        tabElementsRef.current.delete(id);
+        tabRefCallbacksRef.current.delete(id);
+      }
+    };
+    tabRefCallbacksRef.current.set(id, callback);
+    return callback;
+  };
+  const tabRectsBeforeReorderRef = useRef<Map<string, DOMRect> | null>(null);
+  const animateTabReorderRef = useRef(false);
+  const tabAnimationsRef = useRef<Map<string, Animation>>(new Map());
+  const pendingTabReorderRef = useRef<{ sourceId: string; targetId: string; position: "before" | "after" } | null>(null);
+  const tabReorderFrameRef = useRef<number | null>(null);
+  const reorderTabsRef = useRef<(sourceId: string, targetId: string, position: "before" | "after") => void>(() => {});
   const [toast, setToast] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
   const protoRef = useRef<HTMLInputElement>(null);
@@ -380,6 +425,67 @@ function App() {
       window.removeEventListener("pointercancel", finish);
     };
   }, []);
+  useLayoutEffect(() => {
+    // Respect reduced motion immediately, including animations already in flight.
+    if (reduceMotion) {
+      tabAnimationsRef.current.forEach(animation => animation.cancel());
+      tabAnimationsRef.current.clear();
+      animateTabReorderRef.current = false;
+      tabRectsBeforeReorderRef.current = null;
+      return;
+    }
+
+    if (!animateTabReorderRef.current) return;
+    animateTabReorderRef.current = false;
+    const before = tabRectsBeforeReorderRef.current;
+    tabRectsBeforeReorderRef.current = null;
+    if (!before) return;
+
+    tabElementsRef.current.forEach((element, id) => {
+      const previous = before.get(id);
+      if (!previous) return;
+
+      // Retarget an in-flight animation from its current visual position.
+      const runningAnimation = tabAnimationsRef.current.get(id);
+      if (runningAnimation) {
+        runningAnimation.cancel();
+        tabAnimationsRef.current.delete(id);
+      }
+
+      const current = element.getBoundingClientRect();
+      const dx = previous.left - current.left;
+      const dy = previous.top - current.top;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+
+      const animation = element.animate(
+        [
+          { transform: `translate3d(${dx}px, ${dy}px, 0)` },
+          { transform: "translate3d(0, 0, 0)" }
+        ],
+        {
+          duration: 340,
+          easing: "cubic-bezier(0.22, 0.61, 0.36, 1)",
+          fill: "none"
+        }
+      );
+      tabAnimationsRef.current.set(id, animation);
+      animation.onfinish = () => {
+        if (tabAnimationsRef.current.get(id) === animation) {
+          tabAnimationsRef.current.delete(id);
+          animation.cancel();
+        }
+      };
+    });
+  }, [openTabs, reduceMotion]);
+
+  useEffect(() => () => {
+    tabAnimationsRef.current.forEach(animation => animation.cancel());
+    tabAnimationsRef.current.clear();
+    if (tabReorderFrameRef.current !== null) {
+      window.cancelAnimationFrame(tabReorderFrameRef.current);
+    }
+  }, []);
+
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let unlistenOAuth: (() => void) | undefined;
@@ -687,8 +793,12 @@ function App() {
   };
 
   const captureProtocolConfig = (): Record<string, unknown> => ({
-    grpc: { protoSource, protoName, protoInfo, includeDir, selectedService, selectedMethod, grpcTls, reflectionMode,
-      requestBodies: ((active.protocolConfig as any)?.grpc?.requestBodies ?? {}) },
+    http: ((active.protocolConfig as any)?.http ?? {}),
+    grpc: {
+      protoSource, protoName, protoInfo, includeDir, selectedService, selectedMethod, grpcTls, reflectionMode,
+      protoBundleId: ((active.protocolConfig as any)?.grpc?.protoBundleId ?? null),
+      requestBodies: ((active.protocolConfig as any)?.grpc?.requestBodies ?? {})
+    },
     mqtt: { version: mqttVersion, transport: mqttTransport, topic: mqttTopic, publishTopic: mqttPublishTopic, payload: mqttPayload, qos: mqttQos, retain: mqttRetain, encoding: mqttEncoding, contentType: mqttContentType, payloadFormat: mqttPayloadFormat, messageExpiry: mqttMessageExpiry, clientId: mqttClientId, keepAlive: mqttKeepAlive },
     websocket: { message: wsMessage, encoding: wsEncoding, subprotocol: wsSubprotocol },
     sse: { lastEventId: sseLastEventId, autoReconnect: sseAutoReconnect },
@@ -699,7 +809,11 @@ function App() {
     const config = (request.protocolConfig as any) ?? {};
     const grpc = config.grpc ?? {};
     setProtoSource(grpc.protoSource ?? ""); setProtoName(grpc.protoName ?? "");
-    setProtoInfo(grpc.protoInfo ?? null); setIncludeDir(grpc.includeDir ?? "");
+    const savedProtoInfo = grpc.protoInfo ?? null;
+    setProtoInfo(savedProtoInfo && !savedProtoInfo.descriptorSetBase64 && grpc.descriptorSetBase64
+      ? { ...savedProtoInfo, descriptorSetBase64: grpc.descriptorSetBase64 }
+      : savedProtoInfo);
+    setIncludeDir(grpc.includeDir ?? "");
     setSelectedService(grpc.selectedService ?? ""); setSelectedMethod(grpc.selectedMethod ?? "");
     setGrpcTls(grpc.grpcTls === true); setReflectionMode(grpc.reflectionMode === true);
     const mqtt = config.mqtt ?? {};
@@ -725,13 +839,14 @@ function App() {
     const alreadyHasSchema = protoInfo.services.some(service =>
       service.methods.some(method => Array.isArray(method.inputFields))
     );
-    if (alreadyHasSchema) return;
+    const hasPortableDescriptor = typeof protoInfo.descriptorSetBase64 === "string" && protoInfo.descriptorSetBase64.length > 0;
+    if (alreadyHasSchema && hasPortableDescriptor) return;
     let cancelled = false;
     void invoke<ProtoInfo>("inspect_proto", { protoSource, includeDir: includeDir || null })
       .then(refreshed => { if (!cancelled) setProtoInfo(refreshed); })
       .catch(error => { if (!cancelled) setError(String(error)); });
     return () => { cancelled = true; };
-  }, [protoSource, includeDir]);
+  }, [protoSource, includeDir, protoInfo]);
 
   useEffect(() => {
     const config = captureProtocolConfig();
@@ -755,6 +870,53 @@ function App() {
     setOpenTabs(tabs => tabs.map(item => item.id === prev.id ? next : item));
     return next;
     });
+  };
+
+  const httpRequestConfig = ((active.protocolConfig as any)?.http ?? {}) as {
+    bodyMode?: "none" | "raw" | "urlencoded" | "multipart";
+    formFields?: HttpFormField[];
+  };
+  const httpBodyMode = httpRequestConfig.bodyMode ?? "raw";
+  const httpFormFields: HttpFormField[] = Array.isArray(httpRequestConfig.formFields)
+    ? httpRequestConfig.formFields : [];
+  const updateHttpRequestConfig = (patch: Partial<typeof httpRequestConfig>) => {
+    const current = ((active.protocolConfig as any)?.http ?? {}) as Record<string, unknown>;
+    update({
+      protocolConfig: {
+        ...(active.protocolConfig ?? {}),
+        http: { ...current, ...patch }
+      }
+    });
+  };
+  const addHttpFormField = (kind: "text" | "file" = "text") => {
+    updateHttpRequestConfig({
+      formFields: [...httpFormFields, {
+        id: uid(), name: "", enabled: true, kind, value: "",
+        ...(kind === "file" ? { contentType: "" } : {})
+      }]
+    });
+  };
+  const updateHttpFormField = (id: string, patch: Partial<HttpFormField>) => {
+    updateHttpRequestConfig({
+      formFields: httpFormFields.map(field => field.id === id ? { ...field, ...patch } : field)
+    });
+  };
+  const removeHttpFormField = (id: string) => {
+    updateHttpRequestConfig({ formFields: httpFormFields.filter(field => field.id !== id) });
+  };
+  const chooseHttpFormFile = async (field: HttpFormField) => {
+    try {
+      const selected = await openFileDialog({
+        multiple: false,
+        directory: false,
+        title: lang === "fa" ? "انتخاب فایل برای Multipart" : "Choose multipart file"
+      });
+      if (typeof selected !== "string") return;
+      const fileName = selected.split(/[\\/]/).filter(Boolean).pop() || "upload.bin";
+      updateHttpFormField(field.id, { filePath: selected, fileName });
+    } catch (error) {
+      setError(String(error));
+    }
   };
 
   const saveActive = () => {
@@ -840,17 +1002,37 @@ function App() {
 
   const reorderTabs = (sourceId: string, targetId: string, position: "before" | "after" = "after") => {
     if (!sourceId || !targetId || sourceId === targetId) return;
+    if (!reduceMotion) {
+      const before = new Map<string, DOMRect>();
+      tabElementsRef.current.forEach((element, id) => before.set(id, element.getBoundingClientRect()));
+      tabRectsBeforeReorderRef.current = before;
+      animateTabReorderRef.current = true;
+    }
     setOpenTabs(prev => {
       const from = prev.findIndex(item => item.id === sourceId);
-      if (from < 0) return prev;
+      if (from < 0) {
+        animateTabReorderRef.current = false;
+        tabRectsBeforeReorderRef.current = null;
+        return prev;
+      }
       const next = [...prev];
       const [moved] = next.splice(from, 1);
       const targetIndex = next.findIndex(item => item.id === targetId);
-      if (targetIndex < 0) return prev;
+      if (targetIndex < 0) {
+        animateTabReorderRef.current = false;
+        tabRectsBeforeReorderRef.current = null;
+        return prev;
+      }
       next.splice(targetIndex + (position === "after" ? 1 : 0), 0, moved);
+      if (next.every((item, index) => item.id === prev[index]?.id)) {
+        animateTabReorderRef.current = false;
+        tabRectsBeforeReorderRef.current = null;
+        return prev;
+      }
       return next;
     });
   };
+  reorderTabsRef.current = reorderTabs;
 
   const beginTabDrag = (event: ReactPointerEvent<HTMLButtonElement>, requestId: string) => {
     if (event.button !== 0) return;
@@ -879,7 +1061,14 @@ function App() {
     const targetElement = (event.target as HTMLElement).closest<HTMLElement>("[data-wirebench-tab-id]");
     const targetId = targetElement?.dataset.wirebenchTabId;
     if (!targetElement || !targetId || targetId === drag.sourceId) {
+      drag.lastTargetId = null;
+      drag.lastPosition = null;
       setDragOverTabId(null);
+      pendingTabReorderRef.current = null;
+      if (tabReorderFrameRef.current !== null) {
+        window.cancelAnimationFrame(tabReorderFrameRef.current);
+        tabReorderFrameRef.current = null;
+      }
       return;
     }
     const bounds = targetElement.getBoundingClientRect();
@@ -890,10 +1079,29 @@ function App() {
     drag.lastTargetId = targetId;
     drag.lastPosition = position;
     setDragOverTabId(targetId);
-    reorderTabs(drag.sourceId, targetId, position);
+
+    // Coalesce high-frequency pointer events to at most one reorder per frame.
+    pendingTabReorderRef.current = { sourceId: drag.sourceId, targetId, position };
+    if (tabReorderFrameRef.current === null) {
+      tabReorderFrameRef.current = window.requestAnimationFrame(() => {
+        tabReorderFrameRef.current = null;
+        const pending = pendingTabReorderRef.current;
+        pendingTabReorderRef.current = null;
+        if (pending) reorderTabsRef.current(pending.sourceId, pending.targetId, pending.position);
+      });
+    }
   };
 
   const finishTabDrag = () => {
+    // Flush the final hover target on pointer-up so the last move is never lost.
+    if (tabReorderFrameRef.current !== null) {
+      window.cancelAnimationFrame(tabReorderFrameRef.current);
+      tabReorderFrameRef.current = null;
+    }
+    const pending = pendingTabReorderRef.current;
+    pendingTabReorderRef.current = null;
+    if (pending) reorderTabsRef.current(pending.sourceId, pending.targetId, pending.position);
+
     const didMove = tabDragRef.current?.started === true;
     if (didMove) {
       suppressTabClickRef.current = true;
@@ -1134,8 +1342,14 @@ function App() {
       const preRequest = { method: active.method, url: active.url, headers: active.headers, body: active.body };
       await runScript(scriptPre, preRequest, {});
       const url = await resolveSecure(active.url);
-      let body = await resolveSecure(active.body);
+      let body: string | null = await resolveSecure(active.body);
       const requestHeaders = await secureHeaders();
+      let bodyMode: "none" | "raw" | "urlencoded" | "multipart" = protocol === "REST" ? httpBodyMode : "raw";
+      let multipartFields: Array<{
+        name: string; kind: "text" | "file"; value?: string; filePath?: string;
+        fileName?: string; contentType?: string;
+      }> = [];
+
       if (protocol === "GraphQL") {
         const graphqlSource = await resolveSecure(active.body || "{ __typename }");
         try {
@@ -1146,20 +1360,68 @@ function App() {
         } catch {
           body = JSON.stringify({ query: graphqlSource }, null, 2);
         }
+        bodyMode = "raw";
         if (!requestHeaders.some(h => h.enabled && h.key.toLowerCase() === "content-type")) {
           requestHeaders.push({ key: "Content-Type", value: "application/json", enabled: true });
         }
-      }
-      if (protocol === "SOAP") {
+      } else if (protocol === "SOAP") {
+        bodyMode = "raw";
         if (!requestHeaders.some(h => h.enabled && h.key.toLowerCase() === "content-type")) {
           requestHeaders.push({ key: "Content-Type", value: "text/xml; charset=utf-8", enabled: true });
         }
+      } else if (protocol === "REST") {
+        if (bodyMode === "none") {
+          body = null;
+        } else if (bodyMode === "urlencoded") {
+          const pairs = await Promise.all(httpFormFields
+            .filter(field => field.enabled && field.kind === "text" && field.name.trim())
+            .map(async field => ({
+              name: await resolveSecure(field.name),
+              kind: "text" as const,
+              value: await resolveSecure(field.value)
+            })));
+          multipartFields = pairs;
+          body = null;
+          if (!requestHeaders.some(h => h.enabled && h.key.toLowerCase() === "content-type")) {
+            requestHeaders.push({ key: "Content-Type", value: "application/x-www-form-urlencoded; charset=utf-8", enabled: true });
+          }
+        } else if (bodyMode === "multipart") {
+          body = null;
+          multipartFields = await Promise.all(httpFormFields
+            .filter(field => field.enabled && field.name.trim())
+            .map(async field => ({
+              name: await resolveSecure(field.name),
+              kind: field.kind,
+              ...(field.kind === "file"
+                ? {
+                    filePath: field.filePath,
+                    fileName: field.fileName ? await resolveSecure(field.fileName) : undefined,
+                    contentType: field.contentType ? await resolveSecure(field.contentType) : "application/octet-stream"
+                  }
+                : { value: await resolveSecure(field.value) })
+            })));
+        } else if (body && body.length > 0 &&
+          !requestHeaders.some(h => h.enabled && h.key.toLowerCase() === "content-type")) {
+          let contentType = "text/plain; charset=utf-8";
+          try {
+            JSON.parse(body);
+            contentType = "application/json";
+          } catch {}
+          requestHeaders.push({ key: "Content-Type", value: contentType, enabled: true });
+        }
       }
+
+      const method = protocol === "GraphQL" || protocol === "SOAP" ? "POST" : active.method;
+      // API testing tools must allow explicitly configured bodies for any HTTP method,
+      // including GET/HEAD, because some private APIs and gateways rely on that behavior.
       const response = await invoke<HttpResult>("send_http", {
         input: {
-          method: protocol === "GraphQL" || protocol === "SOAP" ? "POST" : active.method,
-          url, headers: requestHeaders.filter(h => h.enabled && h.key.trim()).map(h => [h.key, h.value]),
-          body: ["GET", "HEAD"].includes(active.method) && protocol === "REST" ? null : body,
+          method,
+          url,
+          headers: requestHeaders.filter(h => h.enabled && h.key.trim()).map(h => [h.key, h.value]),
+          body,
+          bodyMode: bodyMode,
+          multipartFields: bodyMode === "multipart" || bodyMode === "urlencoded" ? multipartFields : null,
           timeoutMs: timeout, insecureTls,
           clientCertPem: clientCertPem || null, clientKeyPem: clientKeyPem || null, rootCaPem: rootCaPem || null
         }
@@ -1212,6 +1474,7 @@ function App() {
             input: {
               endpoint: endpoint.replace(/^grpc(s)?:\/\//, ""),
               service: selectedService, method: selectedMethod, protoSource, includeDir: includeDir || null,
+              descriptorSetBase64: protoInfo?.descriptorSetBase64 ?? (active.protocolConfig as any)?.grpc?.descriptorSetBase64 ?? null,
               body: bodyText, metadata, timeoutMs: timeout, tls: grpcTls,
               clientCertPem: clientCertPem || null, clientKeyPem: clientKeyPem || null, rootCaPem: grpcRootCaPem || rootCaPem || null
             }
@@ -1392,7 +1655,19 @@ function App() {
       setSelectedService(first?.name ?? "");
       setSelectedMethod(firstMethod?.name ?? "");
       setGrpcFieldDrafts({});
-      update({ protocol: "gRPC", body: firstBody, protocolConfig: { ...config, grpc: { ...grpc, selectedService: first?.name ?? "", selectedMethod: firstMethod?.name ?? "", reflectionMode: true, requestBodies } } });
+      update({ protocol: "gRPC", body: firstBody, protocolConfig: { ...config, grpc: {
+        ...grpc,
+        protoSource: "",
+        protoName: "Server Reflection",
+        protoInfo: info,
+        includeDir: "",
+        descriptorSetBase64: null,
+        protoBundleId: null,
+        selectedService: first?.name ?? "",
+        selectedMethod: firstMethod?.name ?? "",
+        reflectionMode: true,
+        requestBodies
+      } } });
       setToast(`Reflection: ${info.services.length} services discovered`);
     } catch (e) { setError(String(e)); }
     finally { setLoading(false); }
@@ -1577,11 +1852,46 @@ function App() {
         const allSourceRequests = [...parsed.requests, ...(Array.isArray(parsed.tabs) ? parsed.tabs : [])];
         const requestIdMap = new Map<string, string>();
         for (const request of allSourceRequests) if (request?.id && !requestIdMap.has(request.id)) requestIdMap.set(request.id, uid());
-        const remapRequest = (request: ApiRequest): ApiRequest => ({
-          ...request, id: requestIdMap.get(request.id) ?? uid(),
-          folderId: request.folderId ? folderMap.get(request.folderId) ?? null : null,
-          headers: Array.isArray(request.headers) ? request.headers : [], createdAt: Date.now()
-        });
+        const protoBundleMap = new Map<string, any>(
+          (Array.isArray(parsed.protoBundles) ? parsed.protoBundles : [])
+            .filter((bundle: any) => bundle && typeof bundle.id === "string")
+            .map((bundle: any): [string, any] => [bundle.id, bundle])
+        );
+        const protoBundleByRequestId = new Map<string, any>();
+        for (const bundle of protoBundleMap.values()) {
+          for (const requestId of Array.isArray(bundle.requestIds) ? bundle.requestIds : []) {
+            if (typeof requestId === "string") protoBundleByRequestId.set(requestId, bundle);
+          }
+        }
+        const remapRequest = (request: ApiRequest): ApiRequest => {
+          let protocolConfig = request.protocolConfig ? { ...request.protocolConfig } : undefined;
+          const originalGrpc = (protocolConfig as any)?.grpc;
+          const bundle = (originalGrpc?.protoBundleId ? protoBundleMap.get(originalGrpc.protoBundleId) : undefined)
+            ?? protoBundleByRequestId.get(request.id);
+          if (bundle) {
+            const restoredProtoInfo = originalGrpc?.protoInfo ?? bundle.protoInfo;
+            const restoredDescriptor = originalGrpc?.descriptorSetBase64
+              ?? restoredProtoInfo?.descriptorSetBase64
+              ?? bundle.descriptorSetBase64;
+            protocolConfig = {
+              ...(protocolConfig ?? {}),
+              grpc: {
+                ...bundle,
+                ...originalGrpc,
+                descriptorSetBase64: restoredDescriptor,
+                protoInfo: restoredProtoInfo
+                  ? { ...restoredProtoInfo, descriptorSetBase64: restoredProtoInfo.descriptorSetBase64 ?? restoredDescriptor }
+                  : restoredProtoInfo
+              }
+            };
+          }
+          return {
+            ...request, id: requestIdMap.get(request.id) ?? uid(),
+            folderId: request.folderId ? folderMap.get(request.folderId) ?? null : null,
+            headers: Array.isArray(request.headers) ? request.headers : [],
+            protocolConfig, createdAt: Date.now()
+          };
+        };
         imported = parsed.requests.map(remapRequest);
         // JSON.parse produces `any`; keep the imported tab collection explicitly typed
         // so strict TypeScript does not infer an implicit-any callback parameter below.
@@ -1630,7 +1940,68 @@ function App() {
       if (!compatible.length) { setError(lang === "fa" ? "درخواست REST برای خروجی OpenAPI وجود ندارد." : "There are no REST requests to export as OpenAPI."); return; }
       data = exportOpenApi(compatible, workspaceName); filename = "wirebench.openapi.json";
     } else {
-      data = { format: "wirebench-collection", version: 1, workspace: workspaceName, folders, requests, tabs: openTabs, activeTabId, environments: envProfiles, activeEnvironmentId: activeEnvId };
+      const hashProtoIdentity = (value: string) => {
+        let hash = 2166136261;
+        for (let index = 0; index < value.length; index++) {
+          hash ^= value.charCodeAt(index);
+          hash = Math.imul(hash, 16777619);
+        }
+        return (hash >>> 0).toString(16);
+      };
+      const getProtoBundleKey = (request: ApiRequest, grpc: any, descriptorSetBase64: string | null) =>
+        String(grpc.protoBundleId ?? `request:${request.id}:${hashProtoIdentity(`${grpc.protoName ?? ""}\u0000${grpc.protoSource ?? ""}\u0000${descriptorSetBase64 ?? ""}`)}`);
+
+      const protoBundleMap = new Map<string, any>();
+      for (const request of [...requests, ...openTabs]) {
+        const grpc = (request.protocolConfig as any)?.grpc;
+        if (!grpc || (!grpc.protoSource && !grpc.protoInfo && !grpc.descriptorSetBase64)) continue;
+        const descriptorSetBase64 = grpc.descriptorSetBase64 ?? grpc.protoInfo?.descriptorSetBase64 ?? null;
+        const bundleKey = getProtoBundleKey(request, grpc, descriptorSetBase64);
+        const existingBundle = protoBundleMap.get(bundleKey);
+        if (existingBundle) {
+          if (!existingBundle.requestIds.includes(request.id)) existingBundle.requestIds.push(request.id);
+          if (descriptorSetBase64) existingBundle.descriptorSetBase64 = descriptorSetBase64;
+          if (grpc.protoInfo) existingBundle.protoInfo = { ...grpc.protoInfo, descriptorSetBase64: undefined };
+          if (grpc.protoSource) existingBundle.protoSource = grpc.protoSource;
+          if (grpc.protoName) existingBundle.protoName = grpc.protoName;
+          if (grpc.includeDir) existingBundle.includeDir = grpc.includeDir;
+        } else {
+          protoBundleMap.set(bundleKey, {
+            id: bundleKey,
+            requestIds: [request.id],
+            protoName: grpc.protoName ?? "",
+            protoSource: grpc.protoSource ?? "",
+            includeDir: grpc.includeDir ?? "",
+            protoInfo: grpc.protoInfo
+              ? { ...grpc.protoInfo, descriptorSetBase64: undefined }
+              : null,
+            descriptorSetBase64
+          });
+        }
+      }
+      const stripDescriptorFromRequest = (request: ApiRequest): ApiRequest => {
+        const config = request.protocolConfig ? { ...request.protocolConfig } : undefined;
+        const grpc = (config as any)?.grpc;
+        if (!grpc) return request;
+        (config as any).grpc = {
+          ...grpc,
+          protoBundleId: getProtoBundleKey(request, grpc, grpc.descriptorSetBase64 ?? grpc.protoInfo?.descriptorSetBase64 ?? null),
+          descriptorSetBase64: undefined,
+          protoInfo: grpc.protoInfo
+            ? { ...grpc.protoInfo, descriptorSetBase64: undefined }
+            : grpc.protoInfo
+        };
+        return { ...request, protocolConfig: config };
+      };
+      data = {
+        format: "wirebench-collection", version: 1, workspace: workspaceName,
+        folders,
+        requests: requests.map(stripDescriptorFromRequest),
+        tabs: openTabs.map(stripDescriptorFromRequest),
+        activeTabId,
+        environments: envProfiles, activeEnvironmentId: activeEnvId,
+        protoBundles: Array.from(protoBundleMap.values())
+      };
       filename = "wirebench.native.json";
     }
     try {
@@ -1667,7 +2038,12 @@ function App() {
         protocol: "gRPC",
         name: file.name.replace(/\.proto$/i, ""),
         body: firstBody,
-        protocolConfig: { ...(active.protocolConfig ?? {}), grpc: { ...existingGrpcConfig, protoSource: source, protoName: file.name, protoInfo: info, selectedService: first?.name ?? "", selectedMethod: firstMethod?.name ?? "", requestBodies } }
+        protocolConfig: { ...(active.protocolConfig ?? {}), grpc: {
+          ...existingGrpcConfig,
+          protoBundleId: uid(),
+          protoSource: source, protoName: file.name, protoInfo: info,
+          selectedService: first?.name ?? "", selectedMethod: firstMethod?.name ?? "", requestBodies
+        } }
       });
       setShowProto(false); setToast(`${t("Loaded services")}: ${info.services.length}`);
     } catch (e) { setError(String(e)); }
@@ -1727,7 +2103,7 @@ function App() {
   return (
     <div className="app-shell" dir={lang === "fa" ? "rtl" : "ltr"} data-theme={resolvedTheme} data-density={density} data-reduce-motion={reduceMotion ? "true" : "false"} style={{ "--app-zoom": zoom / 100, "--wb-accent": accent === "blue" ? "#60a5fa" : accent === "violet" ? "#a78bfa" : accent === "orange" ? "#fb923c" : "#b8f36b", width: `${10000 / zoom}vw`, height: `${10000 / zoom}vh` } as CSSProperties}>
       <header className="topbar">
-        <div className="brand" title="One Workbench. Every Protocol." aria-label="Wirebench — One Workbench. Every Protocol."><div className="brand-mark"><img src="/wirebench-mark.svg" alt=""/></div><span>Wire<span className="brand-accent">bench</span></span><span className="version">1.1.0</span></div>
+        <div className="brand" title="One Workbench. Every Protocol." aria-label="Wirebench — One Workbench. Every Protocol."><div className="brand-mark"><img src="/wirebench-mark.svg" alt=""/></div><span>Wire<span className="brand-accent">bench</span></span><span className="version">1.1.4</span></div>
         <div className="topbar-center"><button className="workspace-pill" onClick={() => setShowWorkspace(true)} title={lang === "fa" ? "مدیریت فضای کاری" : "Manage workspaces"}><Layers3 size={14}/> {workspaceName} <ChevronDown size={13}/></button><div className="topbar-divider"/><span className="project-name">API Playground</span></div>
         <div className="top-actions">
           <button className="icon-btn" title={t("Import")} onClick={() => setShowImport(true)}><Import size={16}/></button>
@@ -1855,6 +2231,7 @@ function App() {
               {openTabs.map(request => <div
                 key={request.id}
                 data-wirebench-tab-id={request.id}
+                ref={getTabElementRef(request.id)}
                 className={`request-tab ${request.id === activeTabId ? "active" : ""} ${draggingTabId === request.id ? "is-dragging" : ""} ${dragOverTabId === request.id ? "is-drop-target" : ""}`}
                 onClick={event => {
                   if (suppressTabClickRef.current) {
@@ -1999,13 +2376,22 @@ function App() {
               </div>}
               {tab === "Body" && <div className={`body-editor ${protocol === "gRPC" && grpcBodyMode === "form" ? "grpc-body-editor" : ""}`}>
                 <div className="body-toolbar">
-                  <span>{protocol === "gRPC" ? (lang === "fa" ? "ورودی درخواست gRPC" : "gRPC Request") : protocol==="SOAP"?"XML":protocol==="GraphQL"?"GraphQL":t("JSON / Raw")}</span>
+                  <span>{protocol === "gRPC" ? (lang === "fa" ? "ورودی درخواست gRPC" : "gRPC Request") : protocol==="SOAP"?"XML":protocol==="GraphQL"?"GraphQL":protocol==="REST" && httpBodyMode==="multipart"?"multipart/form-data":protocol==="REST" && httpBodyMode==="urlencoded"?"application/x-www-form-urlencoded":protocol==="REST" && httpBodyMode==="none"?(lang==="fa"?"بدون بدنه":"No body"):t("JSON / Raw")}</span>
                   <div className="body-toolbar-actions">
+                    {protocol === "REST" && <label className="http-body-mode">
+                      <span>{lang === "fa" ? "نوع بدنه" : "Body type"}</span>
+                      <select value={httpBodyMode} onChange={event => updateHttpRequestConfig({ bodyMode: event.target.value as "none" | "raw" | "urlencoded" | "multipart" })}>
+                        <option value="none">{t("None")}</option>
+                        <option value="raw">{t("Raw")}</option>
+                        <option value="urlencoded">x-www-form-urlencoded</option>
+                        <option value="multipart">form-data</option>
+                      </select>
+                    </label>}
                     {protocol === "gRPC" && <div className="grpc-body-mode-switch">
                       <button className={grpcBodyMode === "form" ? "active" : ""} onClick={() => setGrpcBodyMode("form")}>{lang === "fa" ? "فرم" : "Form"}</button>
                       <button className={grpcBodyMode === "json" ? "active" : ""} onClick={() => {setGrpcFieldDrafts({});setGrpcBodyMode("json");}}>JSON</button>
                     </div>}
-                    {(grpcBodyMode === "json" || protocol !== "gRPC") && <button className="text-btn" onClick={()=>{try{update({body:JSON.stringify(JSON.parse(active.body),null,2)});}catch{setToast("Body is not valid JSON");}}}><Braces size={13}/> Format</button>}
+                    {((protocol === "gRPC" && grpcBodyMode === "json") || (protocol === "REST" && httpBodyMode === "raw") || !["gRPC","REST"].includes(protocol)) && <button className="text-btn" onClick={()=>{try{update({body:JSON.stringify(JSON.parse(active.body),null,2)});}catch{setToast("Body is not valid JSON");}}}><Braces size={13}/> Format</button>}
                   </div>
                 </div>
                 {protocol === "gRPC" && grpcBodyMode === "form" && currentMethod ? (
@@ -2030,33 +2416,118 @@ function App() {
                     <span>{lang === "fa" ? "برای استفاده از فرم خودکار، فایل Proto را وارد کن یا از ویرایشگر JSON استفاده کن." : "Import a .proto file to generate the request form, or switch to JSON mode."}</span>
                     <button className="secondary-btn" onClick={() => setGrpcBodyMode("json")}>{t("Open JSON editor")}</button>
                   </div>
+                ) : protocol === "REST" && httpBodyMode === "none" ? (
+                  <div className="http-body-empty"><Braces size={20}/><b>{lang === "fa" ? "بدون بدنه" : "No request body"}</b><span>{t("The body is disabled for this request.")}</span></div>
+                ) : protocol === "REST" && (httpBodyMode === "urlencoded" || httpBodyMode === "multipart") ? (
+                  <div className="http-form-editor">
+                    <div className="http-form-help">
+                      {httpBodyMode === "multipart" ? t("Multipart fields support text values, files, repeated field names and per-file content types.") : t("Form fields are sent as application/x-www-form-urlencoded.")}
+                    </div>
+                    <div className="http-form-table-head"><span></span><span>{t("Field name")}</span><span>{t("Field value")}</span><span></span></div>
+                    {httpFormFields.filter(field => httpBodyMode === "multipart" || field.kind === "text").map(field => <div className="http-form-row" key={field.id}>
+                      <input type="checkbox" checked={field.enabled} onChange={event=>updateHttpFormField(field.id,{enabled:event.target.checked})}/>
+                      <input className="http-form-name" value={field.name} onChange={event=>updateHttpFormField(field.id,{name:event.target.value})} placeholder={t("Field name")}/>
+                      {httpBodyMode === "multipart" ? <>
+                        <div className="http-form-value">
+                          <select className="http-form-kind" value={field.kind} onChange={event=>updateHttpFormField(field.id,{kind:event.target.value as "text"|"file",filePath:undefined,fileName:undefined,value:""})}>
+                            <option value="text">{t("Text")}</option><option value="file">{t("File")}</option>
+                          </select>
+                          {field.kind === "file" ? <div className="http-file-picker">
+                            <button type="button" className="secondary-btn" onClick={()=>chooseHttpFormFile(field)}><Upload size={12}/>{field.fileName || t("Choose file")}</button>
+                            {field.filePath && <small title={field.filePath}>{field.filePath}</small>}
+                            <input value={field.fileName || ""} onChange={event=>updateHttpFormField(field.id,{fileName:event.target.value})} placeholder={t("File name")}/>
+                            <input value={field.contentType || ""} onChange={event=>updateHttpFormField(field.id,{contentType:event.target.value})} placeholder={lang === "fa" ? "تشخیص خودکار MIME یا Content-Type" : "Auto-detect MIME or enter Content-Type"}/>
+                          </div> : <input value={field.value} onChange={event=>updateHttpFormField(field.id,{value:event.target.value})} placeholder={t("Field value")}/>}
+                        </div>
+                      </> : <input className="http-form-text-value" value={field.value} onChange={event=>updateHttpFormField(field.id,{value:event.target.value})} placeholder={t("Field value")}/>}
+                      <button type="button" className="icon-btn tiny danger-action" onClick={()=>removeHttpFormField(field.id)} title={t("Remove field")}><Trash2 size={13}/></button>
+                    </div>)}
+                    <div className="http-form-actions">
+                      <button type="button" className="add-row" onClick={()=>addHttpFormField("text")}><Plus size={13}/>{t("Add field")}</button>
+                      {httpBodyMode === "multipart" && <button type="button" className="secondary-btn" onClick={()=>addHttpFormField("file")}><Upload size={13}/>{lang === "fa" ? "افزودن فایل" : "Add file"}</button>}
+                    </div>
+                  </div>
                 ) : <textarea dir="ltr" spellCheck={false} value={active.body} onChange={e=>{if(protocol==="gRPC")setGrpcFieldDrafts({});update({body:e.target.value});}} placeholder={protocol==="SOAP"?"<soap:Envelope>...</soap:Envelope>":protocol==="GraphQL"?"query {\\n  __typename\\n}":"{}"}/>}
               </div>}
               {tab === "Params" && <div className="params-editor"><div className="table-head params-head"><span>Key</span><span>Value</span><span/></div>{queryParams.map((param,index)=><div className="param-line" key={`query-param-${index}`}><input value={param.key} onChange={e=>mutateQueryParam(index,{key:e.target.value})} placeholder="Parameter"/><input value={param.value} onChange={e=>mutateQueryParam(index,{value:e.target.value})} placeholder="Value"/><button className="icon-btn tiny" onClick={()=>mutateQueryParam(index,null)}><Trash2 size={13}/></button></div>)}<button className="add-row" onClick={addQueryParam}><Plus size={13}/> {t("Add parameter")}</button></div>}
-              {tab === "Auth" && <div className="auth-panel"><div className="auth-type"><ShieldCheck size={16}/> {t("Authorization type")} <select value={authType} onChange={e=>setAuthType(e.target.value)}><option value="none">{t("Inherit / None")}</option><option value="bearer">{t("Bearer Token")}</option><option value="basic">{t("Basic Auth")}</option><option value="apiKey">{t("API Key")}</option><option value="oauth2">OAuth 2.0</option></select></div>
-                {authType === "bearer" && <label className="auth-field">Token<input type="password" value={authToken} onChange={e=>setAuthToken(e.target.value)} placeholder="Bearer token"/></label>}
-                {authType === "basic" && <div className="auth-grid"><label className="auth-field">Username<input value={authUsername} onChange={e=>setAuthUsername(e.target.value)}/></label><label className="auth-field">Password<input type="password" value={authPassword} onChange={e=>setAuthPassword(e.target.value)}/></label></div>}
-                {authType === "apiKey" && <div className="auth-grid"><label className="auth-field">Header name<input value={apiKeyName} onChange={e=>setApiKeyName(e.target.value)}/></label><label className="auth-field">API key<input type="password" value={apiKeyValue} onChange={e=>setApiKeyValue(e.target.value)}/></label></div>}
-                {authType === "oauth2" && <div className="oauth-panel">
-                  <label>{t("Grant type")}<select value={oauthGrant} onChange={e=>setOauthGrant(e.target.value as any)}><option value="pkce">{t("Authorization Code + PKCE")}</option><option value="client_credentials">{t("Client Credentials")}</option></select></label>
-                  <label>{t("Authorization URL")}<input dir="ltr" value={oauthAuthorizationUrl} onChange={e=>setOauthAuthorizationUrl(e.target.value)} placeholder="https://identity.example.com/authorize"/></label>
-                  <label>{t("Token URL")}<input dir="ltr" value={oauthTokenUrl} onChange={e=>setOauthTokenUrl(e.target.value)} placeholder="https://identity.example.com/token"/></label>
-                  <label>{t("Client ID")}<input value={oauthClientId} onChange={e=>setOauthClientId(e.target.value)}/></label>
-                  <label>{t("Client Secret")}<input type="password" value={oauthClientSecret} onChange={e=>setOauthClientSecret(e.target.value)}/></label>
-                  <label>{t("Redirect URI")}<input dir="ltr" value={oauthRedirectUri} onChange={e=>setOauthRedirectUri(e.target.value)}/></label>
-                  <label>{t("Scopes")}<input value={oauthScopes} onChange={e=>setOauthScopes(e.target.value)}/></label>
-                  {oauthGrant === "pkce" ? <>
-                    <button className="secondary-btn" onClick={prepareOAuth}>{t("1. Authorize in browser")}</button>
-                    {oauthAuthUrl && <div className="settings-note"><a href={oauthAuthUrl} target="_blank" rel="noreferrer">Open authorization URL</a></div>}
-                    <label>{t("Authorization code")}<input value={oauthCode} onChange={e=>setOauthCode(e.target.value)}/></label>
-                    <label>{t("Returned state")}<input value={oauthReturnedState} onChange={e=>setOauthReturnedState(e.target.value)}/></label>
-                    <button className="secondary-btn" onClick={exchangeOAuthCode}>{t("2. Exchange code for token")}</button>
-                  </> : <button className="secondary-btn" onClick={requestClientCredentials}>{t("Request access token")}</button>}
-                  <label>{t("Access token")}<input type="password" value={authToken} onChange={e=>setAuthToken(e.target.value)}/></label>
-                  <label>{t("Refresh token")}<input type="password" value={oauthRefreshToken} onChange={e=>setOauthRefreshToken(e.target.value)}/></label>
-                  <button className="secondary-btn" onClick={refreshOAuthToken} disabled={!oauthRefreshToken}>{t("Refresh token")}</button>
+              {tab === "Auth" && <div className="auth-panel">
+                <div className="auth-panel-header">
+                  <div className="auth-panel-heading-icon"><ShieldCheck size={17}/></div>
+                  <div className="auth-panel-heading-copy">
+                    <b>{lang === "fa" ? "احراز هویت درخواست" : "Request authorization"}</b>
+                    <span>{lang === "fa" ? "اعتبارنامه برای درخواست فعلی اعمال می‌شود." : "Credentials are applied to this request."}</span>
+                  </div>
+                  <span className={`auth-state-pill ${authType === "none" ? "muted" : "enabled"}`}>{authType === "none" ? (lang === "fa" ? "غیرفعال" : "Not set") : (lang === "fa" ? "فعال" : "Configured")}</span>
+                </div>
+
+                <label className="auth-type-select">
+                  <span>{t("Authorization type")}</span>
+                  <select value={authType} onChange={e=>setAuthType(e.target.value)}>
+                    <option value="none">{t("Inherit / None")}</option>
+                    <option value="bearer">{t("Bearer Token")}</option>
+                    <option value="basic">{t("Basic Auth")}</option>
+                    <option value="apiKey">{t("API Key")}</option>
+                    <option value="oauth2">OAuth 2.0</option>
+                  </select>
+                </label>
+
+                {authType === "none" && <div className="auth-empty-state">
+                  <ShieldCheck size={22}/>
+                  <b>{lang === "fa" ? "احراز هویت تنظیم نشده است" : "No authorization configured"}</b>
+                  <span>{lang === "fa" ? "برای افزودن اعتبارنامه، نوع احراز هویت را انتخاب کن." : "Choose an authorization type to add credentials to this request."}</span>
                 </div>}
-                <div className="settings-note">OAuth tokens are used as Bearer authorization headers. PKCE state is verified before code exchange.</div></div>}
+
+                {authType === "bearer" && <div className="auth-credential-card">
+                  <label className="auth-field">
+                    <span>{lang === "fa" ? "Bearer Token" : "Bearer token"}</span>
+                    <div className="auth-input-shell">
+                      <input dir="ltr" type={showAuthToken ? "text" : "password"} value={authToken} onChange={e=>setAuthToken(e.target.value)} placeholder="{{accessToken}}"/>
+                      <button type="button" className="auth-input-action" onClick={()=>setShowAuthToken(value=>!value)} title={showAuthToken ? (lang === "fa" ? "مخفی کردن توکن" : "Hide token") : (lang === "fa" ? "نمایش توکن" : "Show token")}>{showAuthToken ? <EyeOff size={14}/> : <Eye size={14}/>}</button>
+                    </div>
+                    <small>{lang === "fa" ? "توکن به‌صورت خودکار در هدر Authorization ارسال می‌شود." : "Wirebench sends this as an Authorization: Bearer header."}</small>
+                  </label>
+                </div>}
+
+                {authType === "basic" && <div className="auth-credential-card">
+                  <div className="auth-grid">
+                    <label className="auth-field"><span>{t("Username")}</span><input dir="auto" value={authUsername} onChange={e=>setAuthUsername(e.target.value)} placeholder={lang === "fa" ? "نام کاربری" : "Username"}/></label>
+                    <label className="auth-field"><span>{t("Password")}</span><input dir="ltr" type="password" value={authPassword} onChange={e=>setAuthPassword(e.target.value)} placeholder="••••••••"/></label>
+                  </div>
+                  <small className="auth-help">{lang === "fa" ? "نام کاربری و رمز عبور با استاندارد HTTP Basic به هدر تبدیل می‌شوند." : "Username and password are encoded as an HTTP Basic Authorization header."}</small>
+                </div>}
+
+                {authType === "apiKey" && <div className="auth-credential-card">
+                  <div className="auth-grid">
+                    <label className="auth-field"><span>{lang === "fa" ? "نام هدر" : "Header name"}</span><input dir="ltr" value={apiKeyName} onChange={e=>setApiKeyName(e.target.value)} placeholder="X-API-Key"/></label>
+                    <label className="auth-field"><span>{lang === "fa" ? "مقدار کلید API" : "API key value"}</span><input dir="ltr" type="password" value={apiKeyValue} onChange={e=>setApiKeyValue(e.target.value)} placeholder="{{apiKey}}"/></label>
+                  </div>
+                  <small className="auth-help">{lang === "fa" ? "کلید به‌صورت یک هدر سفارشی ارسال می‌شود." : "The key is sent as a custom HTTP header."}</small>
+                </div>}
+
+                {authType === "oauth2" && <div className="auth-credential-card auth-oauth-card">
+                  <div className="oauth-panel">
+                    <label><span>{t("Grant type")}</span><select value={oauthGrant} onChange={e=>setOauthGrant(e.target.value as any)}><option value="pkce">{t("Authorization Code + PKCE")}</option><option value="client_credentials">{t("Client Credentials")}</option></select></label>
+                    <label><span>{t("Authorization URL")}</span><input dir="ltr" value={oauthAuthorizationUrl} onChange={e=>setOauthAuthorizationUrl(e.target.value)} placeholder="https://identity.example.com/authorize"/></label>
+                    <label><span>{t("Token URL")}</span><input dir="ltr" value={oauthTokenUrl} onChange={e=>setOauthTokenUrl(e.target.value)} placeholder="https://identity.example.com/token"/></label>
+                    <label><span>{t("Client ID")}</span><input dir="ltr" value={oauthClientId} onChange={e=>setOauthClientId(e.target.value)} placeholder="client_id"/></label>
+                    <label><span>{t("Client Secret")}</span><input dir="ltr" type="password" value={oauthClientSecret} onChange={e=>setOauthClientSecret(e.target.value)} placeholder="••••••••"/></label>
+                    <label><span>{t("Redirect URI")}</span><input dir="ltr" value={oauthRedirectUri} onChange={e=>setOauthRedirectUri(e.target.value)}/></label>
+                    <label className="auth-oauth-wide"><span>{t("Scopes")}</span><input dir="ltr" value={oauthScopes} onChange={e=>setOauthScopes(e.target.value)}/></label>
+                    {oauthGrant === "pkce" ? <>
+                      <button className="secondary-btn auth-oauth-wide" onClick={prepareOAuth}>{t("1. Authorize in browser")}</button>
+                      {oauthAuthUrl && <div className="settings-note auth-oauth-wide"><a href={oauthAuthUrl} target="_blank" rel="noreferrer">Open authorization URL</a></div>}
+                      <label><span>{t("Authorization code")}</span><input dir="ltr" value={oauthCode} onChange={e=>setOauthCode(e.target.value)}/></label>
+                      <label><span>{t("Returned state")}</span><input dir="ltr" value={oauthReturnedState} onChange={e=>setOauthReturnedState(e.target.value)}/></label>
+                      <button className="secondary-btn auth-oauth-wide" onClick={exchangeOAuthCode}>{t("2. Exchange code for token")}</button>
+                    </> : <button className="secondary-btn auth-oauth-wide" onClick={requestClientCredentials}>{t("Request access token")}</button>}
+                    <label><span>{t("Access token")}</span><input dir="ltr" type="password" value={authToken} onChange={e=>setAuthToken(e.target.value)}/></label>
+                    <label><span>{t("Refresh token")}</span><input dir="ltr" type="password" value={oauthRefreshToken} onChange={e=>setOauthRefreshToken(e.target.value)}/></label>
+                    <button className="secondary-btn" onClick={refreshOAuthToken} disabled={!oauthRefreshToken}>{t("Refresh token")}</button>
+                  </div>
+                </div>}
+
+                {authType !== "none" && <div className="auth-security-note"><ShieldCheck size={13}/><span>{lang === "fa" ? "اعتبارنامه‌ها را در خروجی‌های قابل اشتراک قرار نده. برای مقادیر حساس از Secret Vault یا متغیرهای محیطی استفاده کن." : "Avoid placing credentials in shareable exports. Use Secret Vault or environment variables for sensitive values."}</span></div>}
+              </div>}
               {tab === "Scripts" && <div className="scripts-editor">
                 <label>{t("Pre-request (Rhai)")}<textarea spellCheck={false} value={scriptPre} onChange={e=>{setScriptPre(e.target.value);update({preScript:e.target.value});}} placeholder={'// Runs before the request\nset_env("runId", "test-001");'}/></label>
                 <label>{t("Post-response / Assertions (Rhai)")}<textarea spellCheck={false} value={scriptPost} onChange={e=>{setScriptPost(e.target.value);update({postScript:e.target.value});}} placeholder={'// Example assertion\nif response["status"] != 200 { throw "Expected HTTP 200"; }'}/></label>
@@ -2092,7 +2563,7 @@ function App() {
         <div className="modal-head"><div><b>{lang === "fa" ? "ردیابی زمان درخواست" : "Request timing trace"}</b><span>{timingTrace.endpoint}</span></div><button className="icon-btn" onClick={()=>setShowTimingTrace(false)}><X size={17}/></button></div>
         <div className="timing-total"><div><small>{lang === "fa" ? "زمان کل" : "Total time"}</small><strong>{timingTrace.totalMs.toFixed(2)} ms</strong></div><div><small>{lang === "fa" ? "اندازه پاسخ" : "Response size"}</small><strong>{formatBytes(timingTrace.sizeBytes)}</strong></div></div>
         <div className="timing-phases">{timingTrace.phases.map((phase,index)=>{const max=Math.max(timingTrace.totalMs,0.01);const width=Math.max(phase.value>0?1:0,phase.value/max*100);return <div className="timing-phase" key={phase.name}><div className="timing-phase-meta"><div><b>{phase.name}</b><small>{phase.label}</small></div><strong>{phase.value.toFixed(2)} ms</strong></div><div className="timing-track"><i style={{width:`${width}%`}} data-phase={index}/></div></div>;})}</div>
-        <div className="timing-addresses"><b>{lang === "fa" ? "آدرس‌های DNS" : "Resolved addresses"}</b>{timingTrace.dnsPerformed ? (timingTrace.resolvedAddresses.length ? timingTrace.resolvedAddresses.map(address=><code key={address}>{address}</code>) : <span>{lang === "fa" ? "DNS مستقل نتیجه نداد یا توسط Resolver داخلی انجام شده است." : "No independent DNS result; the native resolver may handle it."}</span>) : <span>{lang === "fa" ? "ورودی IP بوده است؛ DNS لازم نبود." : "The endpoint is an IP address; DNS was not required."}</span>}</div>
+        <div className="timing-addresses"><b>{lang === "fa" ? "آدرس‌های DNS" : "Resolved addresses"}</b>{timingTrace.dnsPerformed ? (timingTrace.resolvedAddresses.length ? timingTrace.resolvedAddresses.map((address: string)=><code key={address}>{address}</code>) : <span>{lang === "fa" ? "DNS مستقل نتیجه نداد یا توسط Resolver داخلی انجام شده است." : "No independent DNS result; the native resolver may handle it."}</span>) : <span>{lang === "fa" ? "ورودی IP بوده است؛ DNS لازم نبود." : "The endpoint is an IP address; DNS was not required."}</span>}</div>
         <div className="timing-note">{timingTrace.note}</div>
         <div className="modal-actions"><button className="send-btn modal-primary" onClick={()=>setShowTimingTrace(false)}>{lang === "fa" ? "بستن" : "Close"}</button></div>
       </div></div>}

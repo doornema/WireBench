@@ -1,4 +1,8 @@
-use reqwest::{header::{HeaderMap, HeaderName, HeaderValue}, Client, Method};
+use reqwest::{
+    header::{HeaderMap, HeaderName, HeaderValue},
+    multipart::{Form, Part},
+    Client, Method,
+};
 use serde::{Deserialize, Serialize};
 use std::{net::IpAddr, time::Instant};
 use tokio::net::lookup_host;
@@ -11,11 +15,24 @@ pub struct HttpInput {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    pub body_mode: Option<String>,
+    pub multipart_fields: Option<Vec<MultipartFieldInput>>,
     pub timeout_ms: Option<u64>,
     pub insecure_tls: Option<bool>,
     pub client_cert_pem: Option<String>,
     pub client_key_pem: Option<String>,
     pub root_ca_pem: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MultipartFieldInput {
+    pub name: String,
+    pub kind: String,
+    pub value: Option<String>,
+    pub file_path: Option<String>,
+    pub file_name: Option<String>,
+    pub content_type: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -49,8 +66,18 @@ pub async fn send_http(input: HttpInput) -> Result<HttpOutput, String> {
         .map_err(|e| format!("Invalid HTTP method: {e}"))?;
 
     let mut headers = HeaderMap::new();
+    let body_mode = input.body_mode.as_deref().unwrap_or("raw");
     for (name, value) in input.headers.iter() {
         if name.trim().is_empty() { continue; }
+        if name.eq_ignore_ascii_case("content-length")
+            || name.eq_ignore_ascii_case("transfer-encoding")
+            || (matches!(body_mode, "multipart" | "urlencoded") && name.eq_ignore_ascii_case("content-type"))
+        {
+            // Reqwest owns HTTP message framing so stale imported Content-Length or
+            // Transfer-Encoding headers cannot truncate or suppress a request body.
+            // Multipart also owns Content-Type because it must include its generated boundary.
+            continue;
+        }
         let key = HeaderName::from_bytes(name.trim().as_bytes())
             .map_err(|e| format!("Invalid header name '{name}': {e}"))?;
         let val = HeaderValue::from_str(value)
@@ -124,10 +151,64 @@ pub async fn send_http(input: HttpInput) -> Result<HttpOutput, String> {
     let client = builder.build().map_err(|e| format!("HTTP client error: {e}"))?;
     let mut request = client.request(method, &input.url);
 
-    if let Some(body) = input.body.as_ref() {
-        if !body.is_empty() {
-            request = request.body(body.clone());
+    match body_mode {
+        "none" => {}
+        "multipart" => {
+            let mut form = Form::new();
+            for (index, field) in input.multipart_fields.unwrap_or_default().into_iter().enumerate() {
+                if field.name.trim().is_empty() {
+                    continue;
+                }
+                match field.kind.as_str() {
+                    "text" => {
+                        form = form.text(field.name, field.value.unwrap_or_default());
+                    }
+                    "file" => {
+                        let path = field.file_path.as_deref()
+                            .filter(|value| !value.trim().is_empty())
+                            .ok_or_else(|| format!("Multipart file field '{}' (row {}) has no selected file.", field.name, index + 1))?;
+                        let metadata = tokio::fs::metadata(path).await
+                            .map_err(|error| format!("Could not inspect multipart file '{}': {error}", path))?;
+                        let file = tokio::fs::File::open(path).await
+                            .map_err(|error| format!("Could not open multipart file '{}': {error}", path))?;
+                        let stream = tokio_util::io::ReaderStream::new(file);
+                        let request_body = reqwest::Body::wrap_stream(stream);
+                        let file_name = field.file_name
+                            .filter(|value| !value.trim().is_empty())
+                            .or_else(|| std::path::Path::new(path).file_name().map(|value| value.to_string_lossy().into_owned()))
+                            .unwrap_or_else(|| "upload.bin".to_string());
+                        let mut part = Part::stream_with_length(request_body, metadata.len()).file_name(file_name);
+                        let content_type = field.content_type
+                            .filter(|value| !value.trim().is_empty())
+                            .unwrap_or_else(|| mime_guess::from_path(path).first_or_octet_stream().to_string());
+                        part = part.mime_str(&content_type)
+                            .map_err(|error| format!("Invalid MIME type for multipart field '{}': {error}", field.name))?;
+                        form = form.part(field.name, part);
+                    }
+                    other => return Err(format!("Unsupported multipart field kind '{other}'.")),
+                }
+            }
+            request = request.multipart(form);
         }
+        "urlencoded" => {
+            let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+            for field in input.multipart_fields.unwrap_or_default() {
+                if field.name.trim().is_empty() || field.kind != "text" {
+                    continue;
+                }
+                serializer.append_pair(&field.name, field.value.as_deref().unwrap_or(""));
+            }
+            let encoded = serializer.finish();
+            request = request
+                .header("content-type", "application/x-www-form-urlencoded; charset=utf-8")
+                .body(encoded);
+        }
+        "raw" | "" => {
+            if let Some(body) = input.body.as_ref().filter(|value| !value.is_empty()) {
+                request = request.body(body.clone());
+            }
+        }
+        other => return Err(format!("Unsupported HTTP body mode '{other}'.")),
     }
 
     let request_started = Instant::now();

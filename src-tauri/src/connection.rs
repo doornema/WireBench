@@ -1,6 +1,5 @@
-use std::{net::IpAddr, str::FromStr, time::{Duration, Instant}};
+use std::{net::IpAddr, time::{Duration, Instant}};
 use serde::{Deserialize, Serialize};
-use futures_util::SinkExt;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio::{net::{lookup_host, TcpStream, UdpSocket}, time::timeout};
 use url::Url;
@@ -132,7 +131,9 @@ pub async fn test_connection(input: ConnectionTestInput) -> Result<ConnectionTes
     let addresses = if is_ip {
         Vec::new()
     } else {
-        match timeout(timeout_duration, lookup_host((host.as_str(), port))).await {
+        // Pass an owned hostname to the resolver. The DNS future must not borrow `host`,
+        // because the error paths below move `host` into the connection-test result.
+        match timeout(timeout_duration, lookup_host((host.clone(), port))).await {
             Ok(Ok(items)) => items.collect::<Vec<_>>(),
             Ok(Err(error)) => return Ok(output("failed", Some(false), Some(false), format!("DNS lookup failed: {error}"), host, port, dns_started.elapsed().as_secs_f64()*1000.0, 0.0, 0.0, started.elapsed().as_secs_f64()*1000.0, Vec::new(), None)),
             Err(_) => return Ok(output("failed", Some(false), Some(false), "DNS lookup timed out".into(), host, port, dns_started.elapsed().as_secs_f64()*1000.0, 0.0, 0.0, started.elapsed().as_secs_f64()*1000.0, Vec::new(), None)),
@@ -177,7 +178,7 @@ pub async fn test_connection(input: ConnectionTestInput) -> Result<ConnectionTes
             let connect_started = Instant::now();
             let response = match timeout(timeout_duration, probe_request.send()).await {
                 Ok(Ok(response)) => response,
-                Ok(Err(error)) if method == Method::HEAD => {
+                Ok(Err(_error)) if method == Method::HEAD => {
                     match timeout(timeout_duration, client.get(&probe_url).send()).await {
                         Ok(Ok(response)) => response,
                         Ok(Err(fallback)) => return Ok(output("failed", Some(false), Some(false), format!("HTTP probe failed: {fallback}"), host, port, dns_ms, connect_started.elapsed().as_secs_f64()*1000.0, 0.0, started.elapsed().as_secs_f64()*1000.0, address_strings, None)),

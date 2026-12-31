@@ -2,6 +2,7 @@ use bytes::{Buf, BufMut};
 use http::uri::PathAndQuery;
 use prost::Message as _;
 use prost_reflect::{DescriptorPool, DynamicMessage, Kind, MessageDescriptor};
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeSeed;
 use tonic::codec::{Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
@@ -19,6 +20,7 @@ pub struct GrpcInput {
     pub method: String,
     pub proto_source: String,
     pub include_dir: Option<String>,
+    pub descriptor_set_base64: Option<String>,
     pub body: String,
     pub metadata: Vec<(String, String)>,
     pub timeout_ms: Option<u64>,
@@ -174,6 +176,8 @@ pub struct ProtoInfo {
     pub services: Vec<ProtoService>,
     pub message_count: usize,
     pub enum_count: usize,
+    /// Portable compiled schema, including imported .proto dependencies.
+    pub descriptor_set_base64: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -200,7 +204,7 @@ pub struct GrpcTiming {
 
 #[tauri::command]
 pub async fn inspect_proto(proto_source: String, include_dir: Option<String>) -> Result<ProtoInfo, String> {
-    let pool = compile_proto(&proto_source, include_dir.as_deref())?;
+    let (pool, descriptor_set) = compile_proto_with_descriptor_set(&proto_source, include_dir.as_deref())?;
     let services = pool.services().map(|service| {
         let methods = service.methods().map(|method| ProtoMethod {
             name: method.name().to_string(),
@@ -218,12 +222,21 @@ pub async fn inspect_proto(proto_source: String, include_dir: Option<String>) ->
         services,
         message_count: pool.all_messages().count(),
         enum_count: pool.all_enums().count(),
+        descriptor_set_base64: base64::engine::general_purpose::STANDARD.encode(descriptor_set),
     })
 }
 
 #[tauri::command]
 pub async fn send_grpc(input: GrpcInput) -> Result<GrpcOutput, String> {
-    let pool = compile_proto(&input.proto_source, input.include_dir.as_deref())?;
+    let pool = if let Some(encoded) = input.descriptor_set_base64.as_deref().filter(|value| !value.trim().is_empty()) {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|error| format!("Saved Proto descriptor bundle is invalid Base64: {error}"))?;
+        DescriptorPool::decode(bytes.as_slice())
+            .map_err(|error| format!("Saved Proto descriptor bundle could not be loaded: {error}"))?
+    } else {
+        compile_proto(&input.proto_source, input.include_dir.as_deref())?
+    };
     let service = pool.get_service_by_name(&input.service)
         .ok_or_else(|| format!("Service '{}' was not found in the loaded Proto file.", input.service))?;
     let method = service.methods().find(|m| m.name() == input.method)
@@ -411,7 +424,10 @@ fn parse_grpc_endpoint(endpoint: &str, tls_default: bool) -> Result<(String, Str
     Ok((if tls { "https".to_string() } else { "http".to_string() }, host, port))
 }
 
-fn compile_proto(source: &str, include_dir: Option<&str>) -> Result<DescriptorPool, String> {
+fn compile_proto_with_descriptor_set(
+    source: &str,
+    include_dir: Option<&str>,
+) -> Result<(DescriptorPool, Vec<u8>), String> {
     if source.trim().is_empty() {
         return Err("No .proto source was provided.".to_string());
     }
@@ -438,7 +454,13 @@ fn compile_proto(source: &str, include_dir: Option<&str>) -> Result<DescriptorPo
     let descriptors = protox::compile([proto_path.as_path()], includes)
         .map_err(|e| format!("Proto compilation failed: {e}"))?;
     let bytes = descriptors.encode_to_vec();
-    DescriptorPool::decode(bytes.as_slice()).map_err(|e| format!("Could not load Proto descriptors: {e}"))
+    let pool = DescriptorPool::decode(bytes.as_slice())
+        .map_err(|e| format!("Could not load Proto descriptors: {e}"))?;
+    Ok((pool, bytes))
+}
+
+fn compile_proto(source: &str, include_dir: Option<&str>) -> Result<DescriptorPool, String> {
+    compile_proto_with_descriptor_set(source, include_dir).map(|(pool, _)| pool)
 }
 
 pub struct DynamicCodec {
@@ -477,5 +499,44 @@ impl Decoder for DynamicDecoder {
         let message = DynamicMessage::decode(self.desc.clone(), bytes)
             .map_err(|e| Status::internal(format!("decode {}: {e}", self.desc.full_name())))?;
         Ok(Some(message))
+    }
+}
+
+
+#[cfg(test)]
+mod descriptor_bundle_tests {
+    use super::*;
+
+    #[test]
+    fn descriptor_bundle_round_trips_with_imported_proto_files() {
+        let include_dir = tempfile::tempdir().expect("temporary include directory");
+        std::fs::write(
+            include_dir.path().join("common.proto"),
+            r#"syntax = "proto3";
+package shared;
+message Address { string city = 1; }
+"#,
+        ).expect("write imported proto");
+
+        let source = r#"syntax = "proto3";
+package wirebench.test;
+import "common.proto";
+message CreateRequest { shared.Address address = 1; }
+message CreateResponse { string id = 1; }
+service DemoService { rpc Create(CreateRequest) returns (CreateResponse); }
+"#;
+
+        let (original, bytes) = compile_proto_with_descriptor_set(
+            source,
+            Some(include_dir.path().to_str().expect("include path")),
+        ).expect("compile source and import");
+
+        let restored = DescriptorPool::decode(bytes.as_slice())
+            .expect("decode portable descriptor set");
+
+        assert_eq!(original.services().count(), 1);
+        assert_eq!(restored.services().count(), 1);
+        assert!(restored.all_messages().any(|message| message.full_name() == "shared.Address"));
+        assert!(restored.all_messages().any(|message| message.full_name() == "wirebench.test.CreateRequest"));
     }
 }

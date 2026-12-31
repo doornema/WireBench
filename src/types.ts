@@ -62,4 +62,10 @@ export type ProtoMethod = {
   inputFields: ProtoField[];
 };
 export type ProtoService = { name: string; methods: ProtoMethod[] };
-export type ProtoInfo = { services: ProtoService[]; messageCount: number; enumCount: number };
+export type ProtoInfo = {
+  services: ProtoService[];
+  messageCount: number;
+  enumCount: number;
+  /** Portable compiled FileDescriptorSet; includes imported Proto dependencies. */
+  descriptorSetBase64?: string;
+};
