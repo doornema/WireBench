@@ -26,7 +26,7 @@ tonic = { version = "0.14", features = ["transport", "tls-ring", "tls-webpki-roo
 prost = "0.14"
 base64 = "0.22"
 prost-reflect = { version = "0.16.5", features = ["serde"] }
-protox = "0.9"
+protox = "0.10"
 bytes = "1"
 tokio-stream = "0.1"
 tokio-util = { version = "0.7", features = ["io"] }
